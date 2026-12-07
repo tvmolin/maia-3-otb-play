@@ -10,7 +10,11 @@ from pathlib import Path
 import chess
 from flask import Flask, jsonify, render_template, request
 
-from ladder import DEFAULT_PLAYER_ELO, RATING_CATEGORIES, LadderStore
+from ladder import (
+    DEFAULT_PLAYER_ELO,
+    RATING_CATEGORIES,
+    LadderStore,
+)
 from lichess_import import configured_importer, read_status
 from maia_game import GameSession, create_engine
 
@@ -446,6 +450,9 @@ def create_app(engine, board=None, player_data_path=None, lichess_importer=None)
             matches = [dict(match) for match in ladder.matches_for(category)]
             player_elo = ladder.rating_for(category)
         for match in matches:
+            match.pop("unrated_player_elo_before", None)
+            match.pop("unrated_player_elo_after", None)
+        for match in matches:
             pgn_path = match_pgn_path(match)
             if pgn_path is None:
                 continue
@@ -700,17 +707,23 @@ def create_app(engine, board=None, player_data_path=None, lichess_importer=None)
                 else requested_color == "white"
             )
             player_elo = ladder.rating_for(category)
-            min_opponent_elo = max(
-                MIN_MAIA_ENGINE_ELO + MAIA_ENGINE_ELO_OFFSET,
-                player_elo - MATCH_ELO_OFFSET,
-            )
-            max_opponent_elo = min(
-                MAX_MAIA_ENGINE_ELO + MAIA_ENGINE_ELO_OFFSET,
-                player_elo + MATCH_ELO_OFFSET,
-            )
-            max_opponent_elo = max(min_opponent_elo, max_opponent_elo)
-            maia_elo = random.randint(min_opponent_elo, max_opponent_elo)
-            engine_maia_elo = maia_elo - MAIA_ENGINE_ELO_OFFSET
+            engine_player_elo = player_elo
+            if unrated_mode:
+                engine_player_elo = ladder.unrated_rating_for(category)
+                maia_elo = engine_player_elo
+                engine_maia_elo = maia_elo
+            else:
+                min_opponent_elo = max(
+                    MIN_MAIA_ENGINE_ELO + MAIA_ENGINE_ELO_OFFSET,
+                    player_elo - MATCH_ELO_OFFSET,
+                )
+                max_opponent_elo = min(
+                    MAX_MAIA_ENGINE_ELO + MAIA_ENGINE_ELO_OFFSET,
+                    player_elo + MATCH_ELO_OFFSET,
+                )
+                max_opponent_elo = max(min_opponent_elo, max_opponent_elo)
+                maia_elo = random.randint(min_opponent_elo, max_opponent_elo)
+                engine_maia_elo = maia_elo - MAIA_ENGINE_ELO_OFFSET
             temperature = random.uniform(*MATCH_TEMPERATURE_RANGE)
             opponent_name = ladder.generate_opponent_name()
             try:
@@ -719,6 +732,7 @@ def create_app(engine, board=None, player_data_path=None, lichess_importer=None)
                     maia_elo=maia_elo,
                     engine_maia_elo=engine_maia_elo,
                     player_elo=player_elo,
+                    engine_player_elo=engine_player_elo,
                     temperature=temperature,
                 )
             except ValueError as error:
@@ -806,17 +820,9 @@ def create_app(engine, board=None, player_data_path=None, lichess_importer=None)
                 return state_response(409, "Finish the current match before starting another.")
             player_color = starting_board.turn
             player_elo = ladder.rating_for(category)
-            min_opponent_elo = max(
-                MIN_MAIA_ENGINE_ELO + MAIA_ENGINE_ELO_OFFSET,
-                player_elo - MATCH_ELO_OFFSET,
-            )
-            max_opponent_elo = min(
-                MAX_MAIA_ENGINE_ELO + MAIA_ENGINE_ELO_OFFSET,
-                player_elo + MATCH_ELO_OFFSET,
-            )
-            max_opponent_elo = max(min_opponent_elo, max_opponent_elo)
-            maia_elo = random.randint(min_opponent_elo, max_opponent_elo)
-            engine_maia_elo = maia_elo - MAIA_ENGINE_ELO_OFFSET
+            engine_player_elo = ladder.unrated_rating_for(category)
+            maia_elo = engine_player_elo
+            engine_maia_elo = maia_elo
             temperature = random.uniform(*MATCH_TEMPERATURE_RANGE)
             try:
                 started_now = game.start(
@@ -824,6 +830,7 @@ def create_app(engine, board=None, player_data_path=None, lichess_importer=None)
                     maia_elo=maia_elo,
                     engine_maia_elo=engine_maia_elo,
                     player_elo=player_elo,
+                    engine_player_elo=engine_player_elo,
                     temperature=temperature,
                 )
             except ValueError as error:

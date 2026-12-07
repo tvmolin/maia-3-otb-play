@@ -323,12 +323,18 @@ class ChessgroundAppTests(unittest.TestCase):
         self.assertEqual(state["time_control"], "20+10")
         self.assertEqual(state["rating_category"], "rapid")
         self.assertTrue(state["unrated_mode"])
+        self.assertEqual(state["player_elo"], 800)
+        self.assertEqual(state["maia_elo"], 1000)
         self.assertEqual(state["history"], [])
         self.assertTrue(state["can_move"])
         self.assertEqual(state["clock"]["running_color"], "black")
         self.assertEqual(state["clock"]["base_seconds"], 1_200)
         self.assertLessEqual(state["clock"]["remaining_ms"]["white"], 1_200_000)
         self.assertLessEqual(state["clock"]["remaining_ms"]["black"], 1_200_000)
+        self.assertEqual(
+            self.engine.configured[-1],
+            {"SelfElo": 1000, "OppoElo": 1000, "Temperature": "0.7"},
+        )
 
     def test_start_from_fen_rejects_invalid_or_finished_positions(self):
         invalid_fen = self.client.post(
@@ -489,7 +495,7 @@ class ChessgroundAppTests(unittest.TestCase):
             {"SelfElo": 620, "OppoElo": 781, "Temperature": "0.7"},
         )
 
-    def test_unrated_game_uses_category_rating_and_saves_without_rating_change(self):
+    def test_unrated_game_uses_hidden_category_rating_without_visible_change(self):
         ladder = self.client.application.config["CHESSGROUND_LADDER"]
         ladder.record_match(
             {
@@ -511,10 +517,11 @@ class ChessgroundAppTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["state"]["player_elo"], 820)
+        self.assertEqual(response.json["state"]["maia_elo"], 1000)
         self.assertTrue(response.json["state"]["unrated_mode"])
         self.assertEqual(
             self.engine.configured[-1],
-            {"SelfElo": 620, "OppoElo": 820, "Temperature": "0.7"},
+            {"SelfElo": 1000, "OppoElo": 1000, "Temperature": "0.7"},
         )
 
         finished = self.client.post("/api/command", json={"command": "resign"})
@@ -525,14 +532,38 @@ class ChessgroundAppTests(unittest.TestCase):
         unrated_match = ladder.matches_for("rapid")[-1]
         self.assertFalse(unrated_match["rated"])
         self.assertEqual(unrated_match["rating_change"], 0)
+        self.assertEqual(unrated_match["unrated_player_elo_before"], 1000)
+        self.assertEqual(unrated_match["unrated_player_elo_after"], 980)
         self.assertEqual(ladder.rating_for("rapid"), 820)
+        self.assertEqual(ladder.unrated_rating_for("rapid"), 980)
 
         profile = self.profile_data(self.client.get("/profile?category=rapid"))
         self.assertEqual(profile["playerElo"], 820)
         self.assertEqual(profile["colorStats"]["white"]["games"], 2)
+        self.assertNotIn("unrated_player_elo_after", profile["matches"][0])
         self.assertEqual(
             [point["rating"] for point in profile["ratingPoints"]],
             [800, 820],
+        )
+
+        restarted_engine = FakeEngine()
+        restarted = create_app(
+            restarted_engine,
+            player_data_path=self.player_data_path,
+        ).test_client()
+        next_unrated = restarted.post(
+            "/api/find-match",
+            json={
+                "color": "white",
+                "time_control": "20+10",
+                "unrated_mode": True,
+            },
+        )
+        self.assertEqual(next_unrated.json["state"]["player_elo"], 820)
+        self.assertEqual(next_unrated.json["state"]["maia_elo"], 980)
+        self.assertEqual(
+            restarted_engine.configured[-1],
+            {"SelfElo": 980, "OppoElo": 980, "Temperature": "0.7"},
         )
 
     def test_find_match_rejects_non_boolean_unrated_mode(self):

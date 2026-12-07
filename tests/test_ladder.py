@@ -49,7 +49,7 @@ class LadderStoreTests(unittest.TestCase):
 
     def test_unrated_match_is_saved_without_changing_rating(self):
         record = self.store.record_match(
-            {**self.match("1-0"), "rated": False}
+            {**self.match("1-0", maia_elo=1000), "rated": False}
         )
 
         self.assertEqual(self.store.rating_for("blitz"), 800)
@@ -59,7 +59,65 @@ class LadderStoreTests(unittest.TestCase):
         self.assertEqual(record["outcome"], "win")
         self.assertFalse(record["rated"])
         self.assertIsNone(record["k_factor"])
+        self.assertEqual(record["unrated_player_elo_before"], 1000)
+        self.assertEqual(record["unrated_player_elo_after"], 1020)
+        self.assertEqual(self.store.unrated_rating_for("blitz"), 1020)
+        self.assertEqual(self.store.unrated_rating_for("rapid"), 1000)
         self.assertEqual(self.store.matches_for("blitz"), [record])
+
+    def test_unrated_rating_ignores_legacy_games_and_persists_separately(self):
+        legacy_match = {
+            **self.match("1-0", match_id="legacy"),
+            "rated": False,
+        }
+        self.path.write_text(
+            json.dumps(
+                {
+                    "ratings": {"blitz": 820, "rapid": 800},
+                    "matches": {"blitz": [legacy_match], "rapid": []},
+                    "initial_ratings": {"blitz": 800, "rapid": 800},
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.store = LadderStore(self.path)
+
+        self.assertEqual(self.store.unrated_rating_for("blitz"), 1000)
+        record = self.store.record_match(
+            {
+                **self.match("1-0", maia_elo=1000, match_id="new-unrated"),
+                "rated": False,
+            }
+        )
+
+        self.assertEqual(self.store.rating_for("blitz"), 820)
+        self.assertEqual(record["unrated_player_elo_after"], 1020)
+        reloaded = LadderStore(self.path)
+        self.assertEqual(reloaded.rating_for("blitz"), 820)
+        self.assertEqual(reloaded.unrated_rating_for("blitz"), 1020)
+
+    def test_deleting_unrated_match_recalculates_hidden_rating(self):
+        self.store.record_match(
+            {
+                **self.match("1-0", maia_elo=1000, match_id="unrated-first"),
+                "rated": False,
+            }
+        )
+        second = self.store.record_match(
+            {
+                **self.match("0-1", maia_elo=1020, match_id="unrated-second"),
+                "rated": False,
+            }
+        )
+        self.assertEqual(self.store.unrated_rating_for("blitz"), 1000)
+
+        self.store.delete_match("blitz", "unrated-first")
+
+        self.assertEqual(self.store.unrated_rating_for("blitz"), 981)
+        remaining = self.store.matches_for("blitz")[0]
+        self.assertEqual(remaining["match_id"], second["match_id"])
+        self.assertEqual(remaining["unrated_player_elo_before"], 1000)
+        self.assertEqual(remaining["unrated_player_elo_after"], 981)
 
     def test_color_is_accounted_for_in_result(self):
         record = self.store.record_match(

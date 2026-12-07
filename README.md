@@ -544,9 +544,14 @@ The app opens `http://127.0.0.1:5001` in the browser and listens on loopback
 only. Your Blitz and Rapid ratings each start at 800. Choose one of the four
 time controls—Blitz 3+2 or 5+5, or Rapid 15+10 or 20+10—then select
 **Find match**. Choose Random, White, or Black for your piece color. Each match
-uses your selection (Random chooses a color automatically), a Maia rating
-within 100 points of your rating in that category, and a Maia temperature from
-0.5–0.9.
+uses your selection (Random chooses a color automatically) and a Maia
+temperature from 0.5–0.9. Rated matches choose a Maia rating within 100 points
+of your rating in that category and apply the engine's 200-point calibration
+offset. Unrated matches instead use a separate hidden rating for Blitz and
+Rapid, each starting at 1000; Maia is set to that exact rating without the
+calibration offset. Unrated results update only this hidden rating using K=40;
+previously saved unrated games do not seed it. Games started from a FEN
+position are also unrated.
 Move pieces on the board to play. While Maia is thinking, you can queue one
 premove; it is sent only if it remains legal after Maia's reply. Find another
 match after a game to return to the matchmaking screen. Finished match results
@@ -559,8 +564,9 @@ histories. Completed PGNs are saved with each match-history entry and can be
 copied from its row. Use **Delete game** to remove a match from your local
 history and recalculate the category rating from the remaining matches. This
 does not delete a game already imported to Lichess. Unrated games remain in the
-history but do not affect ratings. The backend validates moves and remains the
-source of truth for game state. Your accepted move appears in the move list and
+history but do not affect your visible rated ratings. The backend validates
+moves and remains the source of truth for game state. Your accepted move appears
+in the move list and
 captured-piece display before Maia finishes thinking. If the engine fails, your
 move is kept and the clock is paused; use **Retry Maia** or **Undo** to continue.
 The Chessground `POST /api/move` response contains the accepted player position

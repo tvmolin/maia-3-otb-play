@@ -4,6 +4,7 @@ from pathlib import Path
 
 
 DEFAULT_PLAYER_ELO = 800
+DEFAULT_UNRATED_PLAYER_ELO = 1000
 K_FACTOR = 40
 MAX_PLAYER_ELO = 5000
 RATING_CATEGORIES = ("blitz", "rapid")
@@ -61,6 +62,17 @@ class LadderStore:
         self._validate_category(category)
         return self.ratings[category]
 
+    def unrated_rating_for(self, category):
+        self._validate_category(category)
+        rating = DEFAULT_UNRATED_PLAYER_ELO
+        for match in self.matches[category]:
+            if (
+                match.get("rated") is False
+                and "unrated_player_elo_after" in match
+            ):
+                rating = match["unrated_player_elo_after"]
+        return rating
+
     def matches_for(self, category):
         self._validate_category(category)
         return self.matches[category]
@@ -90,6 +102,21 @@ class LadderStore:
                     return existing
 
         record, new_elo = self._calculate_record(match, self.ratings[category])
+        if not record["rated"]:
+            unrated_elo = self.unrated_rating_for(category)
+            opponent_elo = record.get("maia_elo")
+            if isinstance(opponent_elo, bool) or not isinstance(
+                opponent_elo, (int, float)
+            ):
+                raise ValueError(
+                    "Cannot calculate a hidden rating without a valid Maia rating."
+                )
+            record["unrated_player_elo_before"] = unrated_elo
+            record["unrated_player_elo_after"] = self._calculate_elo(
+                unrated_elo,
+                opponent_elo,
+                record["score"],
+            )
         ratings = {**self.ratings, category: new_elo}
         matches = {**self.matches, category: [*self.matches[category], record]}
         self._save(ratings, matches)
@@ -111,9 +138,21 @@ class LadderStore:
             match for match in category_matches if match["match_id"] != match_id
         ]
         player_elo = self.initial_ratings[category]
+        unrated_player_elo = DEFAULT_UNRATED_PLAYER_ELO
         recalculated = []
         for match in remaining:
             record, player_elo = self._calculate_record(match, player_elo)
+            if (
+                not record["rated"]
+                and "unrated_player_elo_after" in match
+            ):
+                record["unrated_player_elo_before"] = unrated_player_elo
+                unrated_player_elo = self._calculate_elo(
+                    unrated_player_elo,
+                    record["maia_elo"],
+                    record["score"],
+                )
+                record["unrated_player_elo_after"] = unrated_player_elo
             recalculated.append(record)
 
         ratings = {**self.ratings, category: player_elo}
@@ -151,9 +190,7 @@ class LadderStore:
             maia_elo = match.get("maia_elo")
             if isinstance(maia_elo, bool) or not isinstance(maia_elo, (int, float)):
                 raise ValueError("Cannot recalculate a match without a valid Maia rating.")
-            expected_score = 1 / (1 + 10 ** ((maia_elo - player_elo) / 400))
-            new_elo = round(player_elo + K_FACTOR * (player_score - expected_score))
-            new_elo = min(MAX_PLAYER_ELO, max(0, new_elo))
+            new_elo = LadderStore._calculate_elo(player_elo, maia_elo, player_score)
         else:
             new_elo = player_elo
         record = {
@@ -169,6 +206,12 @@ class LadderStore:
             "k_factor": K_FACTOR if rated else None,
         }
         return record, new_elo
+
+    @staticmethod
+    def _calculate_elo(player_elo, opponent_elo, player_score):
+        expected_score = 1 / (1 + 10 ** ((opponent_elo - player_elo) / 400))
+        new_elo = round(player_elo + K_FACTOR * (player_score - expected_score))
+        return min(MAX_PLAYER_ELO, max(0, new_elo))
 
     @staticmethod
     def _derive_initial_ratings(data):
@@ -247,6 +290,7 @@ class LadderStore:
                 or any(
                     not isinstance(match, dict)
                     or not isinstance(match.get("match_id"), str)
+                    or not LadderStore._has_valid_unrated_rating(match)
                     for match in category_matches
                 )
                 for category_matches in matches.values()
@@ -266,3 +310,23 @@ class LadderStore:
             )
         ):
             raise ValueError("Ladder data has an invalid player rating or match history.")
+
+    @staticmethod
+    def _has_valid_unrated_rating(match):
+        if "unrated_player_elo_after" not in match:
+            return "unrated_player_elo_before" not in match
+        if match.get("rated") is not False:
+            return False
+        for key in (
+            "maia_elo",
+            "unrated_player_elo_before",
+            "unrated_player_elo_after",
+        ):
+            rating = match.get(key)
+            if (
+                isinstance(rating, bool)
+                or not isinstance(rating, int)
+                or not 0 <= rating <= MAX_PLAYER_ELO
+            ):
+                return False
+        return True
